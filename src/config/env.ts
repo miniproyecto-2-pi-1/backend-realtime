@@ -1,6 +1,8 @@
 // Lee las variables de entorno una sola vez al arrancar.
 // Si falta alguna obligatoria, el servidor no arranca y dice cuál falta.
 
+import { leerConfigVideo } from "./video.js";
+
 function obligatoria(nombre: string): string {
   const valor = process.env[nombre];
   if (!valor || valor.trim() === "") {
@@ -34,4 +36,6 @@ export const env = {
     clientEmail: obligatoria("FIREBASE_CLIENT_EMAIL"),
     privateKey: limpiarClavePrivada(obligatoria("FIREBASE_PRIVATE_KEY")),
   },
+  // Servidores STUN/TURN y máximo de personas en la videollamada (TS-03). Ver config/video.ts.
+  video: leerConfigVideo(process.env),
 };

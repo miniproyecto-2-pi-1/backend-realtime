@@ -31,4 +31,9 @@ registrarSalas(io); // 2. qué puedes hacer en las salas
 
 servidorHttp.listen(env.puerto, () => {
   console.log(`Tiempo real escuchando en el puerto ${env.puerto}`);
+  console.log(
+    `[video] Videollamada: máximo ${env.video.maxParticipantes} personas, ` +
+      `${env.video.iceServers.length === 1 ? "solo STUN" : "STUN y TURN"}.`,
+  );
+  for (const advertencia of env.video.advertencias) console.warn(`[video] ${advertencia}`);
 });
