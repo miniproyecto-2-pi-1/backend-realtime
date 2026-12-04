@@ -6,7 +6,9 @@
 //   io.to(sala).emit(...)     = enviar un evento a TODAS las personas de esa sala
 
 import type { Server, Socket } from "socket.io";
+import { env } from "./config/env.js";
 import { db } from "./config/firebase.js";
+import { crearSenalizacion, type Senalizacion } from "./senalizacion.js";
 
 type Persona = { uid: string; username: string; avatar: number };
 type Respuesta = (resultado: { ok: boolean; error?: string }) => void;
@@ -59,7 +61,9 @@ function avisarPresencia(io: Server, sala: string) {
 }
 
 // Saca a una conexión de una sala y avisa a los demás.
-function sacarDeLaSala(io: Server, socket: Socket, sala: string) {
+// Si estaba en la videollamada de esa sala, también sale de ella.
+function sacarDeLaSala(io: Server, video: Senalizacion, socket: Socket, sala: string) {
+  video.salirDeSala(socket.id, sala);
   socket.leave(sala);
   const conexiones = personasPorSala.get(sala);
   if (!conexiones) return;
@@ -72,7 +76,8 @@ function sacarDeLaSala(io: Server, socket: Socket, sala: string) {
   avisarPresencia(io, sala);
 }
 
-function notificarSalaEliminada(io: Server, sala: string) {
+function notificarSalaEliminada(io: Server, video: Senalizacion, sala: string) {
+  video.cerrarSala(sala);
   io.to(sala).emit("sala-eliminada", { roomId: sala });
   io.in(sala).socketsLeave(sala);
   personasPorSala.delete(sala);
@@ -80,7 +85,7 @@ function notificarSalaEliminada(io: Server, sala: string) {
   dejarEscuchaPorSala.delete(sala);
 }
 
-function escucharCambiosDeSala(io: Server, sala: string) {
+function escucharCambiosDeSala(io: Server, video: Senalizacion, sala: string) {
   if (dejarEscuchaPorSala.has(sala)) return;
 
   let primerSnapshot = true;
@@ -90,7 +95,7 @@ function escucharCambiosDeSala(io: Server, sala: string) {
       if (primerSnapshot) {
         primerSnapshot = false;
         if (!documento.exists) {
-          notificarSalaEliminada(io, sala);
+          notificarSalaEliminada(io, video, sala);
           return;
         }
         nombreAnterior = documento.get("nombre");
@@ -98,7 +103,7 @@ function escucharCambiosDeSala(io: Server, sala: string) {
       }
 
       if (!documento.exists) {
-        notificarSalaEliminada(io, sala);
+        notificarSalaEliminada(io, video, sala);
         return;
       }
 
@@ -120,6 +125,13 @@ function escucharCambiosDeSala(io: Server, sala: string) {
 }
 
 export function registrarSalas(io: Server) {
+  // Videollamada (TS-03). Solo puede entrar quien ya está en la sala por «unirse».
+  const video = crearSenalizacion({
+    io,
+    config: env.video,
+    personaEnSala: (socketId, sala) => personasPorSala.get(sala)?.get(socketId),
+  });
+
   io.on("connection", (socket) => {
     // 1. Unirse a una sala
     socket.on("unirse", async (datos: unknown, respuesta?: Respuesta) => {
@@ -141,7 +153,7 @@ export function registrarSalas(io: Server) {
         socket.join(sala);
         if (!personasPorSala.has(sala)) personasPorSala.set(sala, new Map());
         personasPorSala.get(sala)!.set(socket.id, persona);
-        escucharCambiosDeSala(io, sala);
+        escucharCambiosDeSala(io, video, sala);
 
         avisarPresencia(io, sala);
         responder(respuesta, { ok: true });
@@ -188,15 +200,19 @@ export function registrarSalas(io: Server) {
     // 3. Salir de una sala (la conexión sigue abierta)
     socket.on("salir", (datos: unknown, respuesta?: Respuesta) => {
       const sala = leerIdDeSala(datos);
-      if (sala) sacarDeLaSala(io, socket, sala);
+      if (sala) sacarDeLaSala(io, video, socket, sala);
       responder(respuesta, { ok: true });
     });
 
     // 4. Se cerró la pestaña o se cayó internet: sacarlo de todas sus salas.
     socket.on("disconnecting", () => {
       for (const sala of socket.rooms) {
-        if (sala !== socket.id) sacarDeLaSala(io, socket, sala);
+        if (sala !== socket.id) sacarDeLaSala(io, video, socket, sala);
       }
+      video.olvidarConexion(socket.id);
     });
+
+    // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono y salir (ver senalizacion.ts).
+    video.registrar(socket);
   });
 }
