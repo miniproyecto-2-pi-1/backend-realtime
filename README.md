@@ -1,7 +1,8 @@
 # backend-realtime
 
 Servidor de tiempo real del Salón de Estudio Colaborativo (Mini-proyecto 2).
-Usa Socket.io (WebSockets) para el chat de cada sala y para saber quién está conectado.
+Usa Socket.io (WebSockets) para el chat de cada sala, para saber quién está conectado y para la
+señalización de la videollamada (WebRTC).
 
 Es un servicio aparte de `backend-api`: la API atiende peticiones normales (perfil, salas) y este
 servidor mantiene conexiones abiertas para que los mensajes lleguen al instante.
@@ -36,6 +37,30 @@ Los mensajes se guardan en Firestore en `rooms/{roomId}/messages`.
 Mientras haya participantes conectados, el servidor escucha el documento de la sala en Firestore
 para notificar cambios de nombre o eliminación. El listener se cierra cuando sale la última persona.
 
+## Videollamada (TS-03)
+
+El video y el audio viajan **directo entre los navegadores** (P2P, en malla: cada uno con cada uno).
+Este servidor solo pasa los mensajes para que se encuentren (ofertas SDP y candidatos ICE) y avisa
+quién entra, quién sale y quién apagó la cámara o el micrófono.
+
+- Para entrar a la videollamada primero hay que estar en la sala (`unirse`). Se puede estar solo en el chat.
+- Cada participante de video es una conexión (`socket.id`): dos pestañas son dos participantes.
+- Quien entra le envía la oferta a cada uno de los que ya estaban.
+- Máximo `MAX_PARTICIPANTES_VIDEO` personas por sala (6 por defecto).
+
+| Evento | Dirección | Datos |
+|---|---|---|
+| `webrtc:entrar` | navegador → servidor | `{ roomId, camara, microfono }` → acuse `{ ok, iceServers, pares }` |
+| `webrtc:senal` | navegador → servidor | `{ roomId, para, senal }` |
+| `medios:estado` | navegador → servidor | `{ roomId, camara, microfono }` |
+| `webrtc:salir` | navegador → servidor | `{ roomId }` |
+| `webrtc:par-entro` | servidor → navegador | `{ roomId, par }` |
+| `webrtc:senal` | servidor → navegador | `{ roomId, de, senal }` |
+| `webrtc:par-salio` | servidor → navegador | `{ roomId, socketId }` |
+| `medios:estado` | servidor → navegador | `{ roomId, socketId, camara, microfono }` |
+
+Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md](docs/senalizacion-webrtc.md).
+
 ## Probarlo en tu computador
 
 ```bash
@@ -46,9 +71,30 @@ npm run dev
 
 Comprobar que está vivo: abrir http://localhost:3001/health
 
+## Pruebas
+
+```bash
+npm test            # pruebas automáticas (Vitest), no necesitan Firebase ni .env
+npm run typecheck   # revisa los tipos del código y de las pruebas
+```
+
+Las pruebas levantan un servidor Socket.IO de prueba en un puerto libre y conectan clientes reales.
+
 ## Variables de entorno
 
-Ver `.env.example`. Son las mismas claves de Firebase que usa `backend-api`.
+Ver `.env.example`.
+
+| Variable | Obligatoria | Para qué |
+|---|---|---|
+| `PORT` | no (3001) | Puerto (en Render lo asigna la plataforma) |
+| `CORS_ORIGINS` | no | Orígenes del frontend, separados por coma |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | sí | Las mismas claves de Firebase que usa `backend-api` |
+| `ICE_STUN_URLS` | no (`stun:stun.l.google.com:19302`) | Servidores STUN, separados por coma |
+| `ICE_TURN_URLS`, `ICE_TURN_USERNAME`, `ICE_TURN_CREDENTIAL` | no | Servidor TURN. Si falta alguna de las tres, solo se usa STUN y sale una advertencia en el log |
+| `MAX_PARTICIPANTES_VIDEO` | no (6) | Máximo de personas en la videollamada de una sala |
+
+En Render, las variables de la videollamada se configuran en *Environment* del servicio. La
+credencial del TURN nunca se sube al repositorio.
 
 ## Docker
 
