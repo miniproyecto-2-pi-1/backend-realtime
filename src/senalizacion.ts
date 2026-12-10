@@ -24,7 +24,8 @@ import type { ServidorIce } from "./config/video.js";
 export type Persona = { uid: string; username: string; avatar: number };
 
 // Lo que el resto de la sala sabe de cada participante de video.
-export type Par = Persona & { socketId: string; camara: boolean; microfono: boolean };
+// «pantalla» solo aparece (en true) mientras esa conexión comparte su pantalla (US-14).
+export type Par = Persona & { socketId: string; camara: boolean; microfono: boolean; pantalla?: true };
 
 type Acuse = { ok: boolean; error?: string } & Record<string, unknown>;
 type Responder = (resultado: Acuse) => void;
@@ -53,6 +54,7 @@ export const ERRORES = {
     `La videollamada está llena (máximo ${maximo} personas). Puedes seguir usando el chat.`,
   parAusente: "Esa persona ya no está en la videollamada.",
   noEstasEnVideo: "No estás en la videollamada de esta sala.",
+  yaHayPantalla: (nombre: string) => `${nombre} ya está compartiendo su pantalla. Espera a que termine.`,
   senalNoEsObjeto: "La señal no es válida: debe ser un objeto.",
   senalMuyGrande: `La señal es demasiado grande (máximo ${MAXIMO_BYTES_SENAL / 1024} KB).`,
   demasiadasSenales: "Estás enviando demasiadas señales. Espera unos segundos e intenta de nuevo.",
@@ -88,6 +90,13 @@ function leerEstadoDeMedios(datos: unknown): { roomId: string; camara: boolean; 
   const { camara, microfono } = datos;
   if (typeof camara !== "boolean" || typeof microfono !== "boolean") return null;
   return { roomId: sala.roomId, camara, microfono };
+}
+
+// «pantalla:estado»: { roomId, compartiendo }.
+function leerEstadoDePantalla(datos: unknown): { roomId: string; compartiendo: boolean } | null {
+  const sala = leerSala(datos);
+  if (!sala || !esObjeto(datos) || typeof datos.compartiendo !== "boolean") return null;
+  return { roomId: sala.roomId, compartiendo: datos.compartiendo };
 }
 
 // «webrtc:senal»: { roomId, para, senal }. El contenido de la señal no se revisa por dentro
@@ -281,7 +290,36 @@ export function crearSenalizacion({ io, config, personaEnSala, registro = consol
       responder({ ok: true });
     });
 
-    // 4. Salir solo de la videollamada (se sigue en el chat).
+    // 4. Empezar o dejar de compartir la pantalla (US-14). La imagen viaja por la misma conexión P2P (el navegador
+    // cambia la pista de video); aquí solo se avisa quién comparte. Una persona a la vez en cada videollamada.
+    // Si quien comparte sale o se desconecta, «webrtc:par-salio» libera el turno.
+    escuchar("pantalla:estado", (datos, responder) => {
+      const pedido = leerEstadoDePantalla(datos);
+      if (!pedido) return rechazar(responder, "pantalla:estado", "datos inválidos", ERRORES.datosInvalidos);
+      const { roomId, compartiendo } = pedido;
+
+      const participantes = videoPorSala.get(roomId);
+      const propio = participantes?.get(socket.id);
+      if (!participantes || !propio) {
+        return rechazar(responder, "pantalla:estado", "no está en la videollamada", ERRORES.noEstasEnVideo, roomId);
+      }
+
+      if (compartiendo) {
+        const otra = [...participantes.values()].find((p) => p.pantalla && p.socketId !== socket.id);
+        if (otra) {
+          const error = ERRORES.yaHayPantalla(otra.username);
+          return rechazar(responder, "pantalla:estado", "ya hay una pantalla compartida", error, roomId);
+        }
+        propio.pantalla = true;
+      } else {
+        delete propio.pantalla;
+      }
+
+      enviarA([...participantes.keys()], "pantalla:estado", { roomId, socketId: socket.id, compartiendo });
+      responder({ ok: true });
+    });
+
+    // 5. Salir solo de la videollamada (se sigue en el chat).
     escuchar("webrtc:salir", (datos, responder) => {
       const pedido = leerSala(datos);
       if (!pedido) return rechazar(responder, "webrtc:salir", "datos inválidos", ERRORES.datosInvalidos);

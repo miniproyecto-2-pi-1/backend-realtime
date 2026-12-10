@@ -212,7 +212,7 @@ export function registrarSalas(io: Server) {
       video.olvidarConexion(socket.id);
     });
 
-    // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono y salir (ver senalizacion.ts).
+    // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono, pantalla y salir (ver senalizacion.ts).
     video.registrar(socket);
   });
 }
