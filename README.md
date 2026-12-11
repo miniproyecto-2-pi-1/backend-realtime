@@ -66,7 +66,7 @@ Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md]
 | Evento | Dirección | Datos | Qué hace |
 |---|---|---|---|
 | `mano:estado` | navegador → servidor | `{ roomId, levantada }` | Levanta o baja mi mano |
-| `manos` | servidor → sala | `{ roomId, manos: uid[] }` | Manos levantadas, en orden de llegada. También llega al entrar, si hay alguna |
+| `manos` | servidor → sala | `{ roomId, manos: uid[] }` | Manos levantadas, en orden de llegada. También llega siempre al entrar |
 | `reaccion` | navegador → servidor | `{ roomId, emoji }` | 👍 👏 ❤️ 😂 😮 🎉. Máximo 10 cada 10 segundos por persona |
 | `reaccion` | servidor → sala | `{ roomId, uid, username, emoji }` | Alguien reaccionó |
 | `anfitrion:silenciar` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:silenciado { roomId }` a esa persona y su navegador apaga el micrófono |

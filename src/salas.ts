@@ -212,8 +212,9 @@ export function registrarSalas(io: Server) {
 
         avisarPresencia(io, sala);
         responder(respuesta, { ok: true });
-        // Quien llega tarde ve las manos levantadas, y el anfitrión, quién espera.
-        if (participacion.manos(sala).length > 0) socket.emit("manos", { roomId: sala, manos: participacion.manos(sala) });
+        // Quien llega tarde ve las manos levantadas, y el anfitrión, quién espera. La lista va aunque esté vacía: quien
+        // vuelve tras una caída puede tener en pantalla una que ya no vale.
+        socket.emit("manos", { roomId: sala, manos: participacion.manos(sala) });
         if (moderacion.esAnfitrion(sala, persona.uid)) await moderacion.avisarAnfitrion(sala);
       } catch (error) {
         console.error("[salas] Falló el manejo de unirse.", { code: codigoErrorSeguro(error) });

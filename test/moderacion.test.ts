@@ -118,6 +118,7 @@ describe("levantar la mano", () => {
     await pedir(b, "mano:estado", { levantada: true }); // repetido: no pierde su turno
     await vi.waitFor(() => expect(ultimo(a, "manos")).toEqual({ roomId: SALA, manos: ["b", "a"] }));
 
+    expect(a.recibidos("manos")[0]).toEqual({ roomId: SALA, manos: [] }); // al entrar llega aunque no haya ninguna
     const tarde = await entrar("c");
     await vi.waitFor(() => expect(ultimo(tarde, "manos")).toEqual({ roomId: SALA, manos: ["b", "a"] }));
   });
