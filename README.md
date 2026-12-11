@@ -20,7 +20,7 @@ Del navegador al servidor. Todos reciben una respuesta (`{ ok: true }` o `{ ok: 
 
 | Evento | Datos | Qué hace |
 |---|---|---|
-| `unirse` | `{ roomId }` | Entra a la sala si existe |
+| `unirse` | `{ roomId }` | Entra a la sala si existe y si el anfitrión lo permite (ver «Participar y moderar») |
 | `mensaje` | `{ roomId, texto }` | Guarda y reenvía el mensaje a la sala |
 | `salir` | `{ roomId }` | Sale de la sala (la conexión sigue abierta) |
 
@@ -60,6 +60,31 @@ quién entra, quién sale y quién apagó la cámara o el micrófono.
 | `medios:estado` | servidor → navegador | `{ roomId, socketId, camara, microfono }` |
 
 Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md](docs/senalizacion-webrtc.md).
+
+## Participar y moderar
+
+| Evento | Dirección | Datos | Qué hace |
+|---|---|---|---|
+| `mano:estado` | navegador → servidor | `{ roomId, levantada }` | Levanta o baja mi mano |
+| `manos` | servidor → sala | `{ roomId, manos: uid[] }` | Manos levantadas, en orden de llegada. También llega al entrar, si hay alguna |
+| `reaccion` | navegador → servidor | `{ roomId, emoji }` | 👍 👏 ❤️ 😂 😮 🎉. Máximo 10 cada 10 segundos por persona |
+| `reaccion` | servidor → sala | `{ roomId, uid, username, emoji }` | Alguien reaccionó |
+| `anfitrion:silenciar` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:silenciado { roomId }` a esa persona y su navegador apaga el micrófono |
+| `anfitrion:detener-pantalla` | navegador → servidor | `{ roomId, uid }` | Libera el turno, avisa con `pantalla:estado` y le llega `anfitrion:pantalla-detenida { roomId }` |
+| `anfitrion:bajar-mano` | navegador → servidor | `{ roomId, uid }` | Baja la mano de otra persona |
+| `anfitrion:expulsar` | navegador → servidor | `{ roomId, uid }` | Le llega `expulsado { roomId }` y sale del chat y del video. No puede volver |
+| `anfitrion:readmitir` | navegador → servidor | `{ roomId, uid }` | Deja volver a alguien expulsado |
+| `anfitrion:sala-espera` | navegador → servidor | `{ roomId, activa }` | Activa o desactiva la sala de espera. Al desactivarla entran todos los que esperaban |
+| `anfitrion:admitir` | navegador → servidor | `{ roomId, uid, aceptar }` | Le llega `espera:resuelta { roomId, admitida }`; si es `true`, vuelve a enviar `unirse` |
+| `moderacion:estado` | servidor → anfitrión | `{ roomId, salaEspera, esperando, expulsados }` | Al entrar y en cada cambio. Solo lo recibe el anfitrión |
+
+- Las acciones `anfitrion:*` de otra persona se rechazan con «Solo el anfitrión puede hacer esto.». El permiso se
+  revisa en el servidor, con el `ownerUid` de la sala.
+- `unirse` puede responder `{ ok: false, codigo: "EN_ESPERA" | "EXPULSADO", error }`.
+- **Nadie puede encender el micrófono de otro**, por privacidad. Silenciar depende del navegador de esa persona: el
+  audio va directo entre los participantes y el servidor no lo puede cortar. A quien insista se le puede sacar.
+- `salaEspera`, `admitidos` y `expulsados` se guardan en `rooms/{roomId}`: sobreviven a un reinicio, y `backend-api`
+  los usa para no entregar el historial. Las manos y las reacciones solo viven en memoria.
 
 ## Probarlo en tu computador
 
