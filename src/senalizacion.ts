@@ -337,6 +337,23 @@ export function crearSenalizacion({ io, config, personaEnSala, registro = consol
       quitar(socketId, sala, "salió de la sala");
     },
 
+    // Conexiones de una persona en la videollamada (una por pestaña).
+    conexionesDe(sala: string, uid: string): string[] {
+      return [...(videoPorSala.get(sala)?.values() ?? [])].filter((p) => p.uid === uid).map((p) => p.socketId);
+    },
+
+    // El anfitrión detiene la pantalla compartida: se libera el turno y se avisa a todos. Devuelve la conexión que
+    // compartía, o undefined si no había ninguna.
+    detenerPantalla(sala: string, uid: string): string | undefined {
+      const participantes = videoPorSala.get(sala);
+      const par = [...(participantes?.values() ?? [])].find((p) => p.pantalla && p.uid === uid);
+      if (!participantes || !par) return undefined;
+      delete par.pantalla;
+      const { socketId } = par;
+      enviarA([...participantes.keys()], "pantalla:estado", { roomId: sala, socketId, compartiendo: false });
+      return socketId;
+    },
+
     // La conexión se cerró: sale de todas sus videollamadas y se olvida su conteo de señales.
     olvidarConexion(socketId: string) {
       for (const sala of [...videoPorSala.keys()]) quitar(socketId, sala, "desconexión");

@@ -1,4 +1,4 @@
-// Aquí está todo lo que pasa dentro de una sala: unirse, escribir mensajes, salir y ver quién está.
+// Aquí está todo lo que pasa dentro de una sala: unirse, escribir mensajes, salir, ver quién está, participar y moderar.
 //
 // Cómo se lee este archivo:
 //   socket.on("nombre", ...)  = "cuando el navegador envíe el evento «nombre», haz esto"
@@ -8,13 +8,19 @@
 import type { Server, Socket } from "socket.io";
 import { env } from "./config/env.js";
 import { db } from "./config/firebase.js";
+import { crearModeracion, type Persona } from "./moderacion.js";
+import { crearParticipacion, REACCIONES } from "./participacion.js";
 import { crearSenalizacion, type Senalizacion } from "./senalizacion.js";
 
-type Persona = { uid: string; username: string; avatar: number };
-type Respuesta = (resultado: { ok: boolean; error?: string }) => void;
+// «codigo» le dice al navegador qué pantalla mostrar cuando no pudo entrar.
+type Resultado = { ok: boolean; error?: string; codigo?: "EN_ESPERA" | "EXPULSADO" };
+type Respuesta = (resultado: Resultado) => void;
 
 const MAXIMO_TEXTO = 1000;
 const ERROR_GENERAL = "No pudimos completar la acción. Intenta de nuevo.";
+const ERROR_SOLO_ANFITRION = "Solo el anfitrión puede hacer esto.";
+const ERROR_NO_ESTA = "Esa persona ya no está en la sala.";
+const ERROR_DATOS = "Los datos enviados no son válidos.";
 
 // Quién está en cada sala ahora mismo. Se guarda en memoria (se pierde si el servidor se reinicia).
 // sala -> (conexión -> persona)
@@ -22,7 +28,7 @@ const personasPorSala = new Map<string, Map<string, Persona>>();
 const dejarEscuchaPorSala = new Map<string, () => void>();
 
 // Responde al navegador. Si el navegador no pidió respuesta, no hace nada.
-function responder(respuesta: Respuesta | undefined, resultado: { ok: boolean; error?: string }) {
+function responder(respuesta: Respuesta | undefined, resultado: Resultado) {
   if (typeof respuesta === "function") respuesta(resultado);
 }
 
@@ -38,6 +44,11 @@ function codigoErrorSeguro(error: unknown): string {
 function leerIdDeSala(datos: unknown): string {
   const id = (datos as { roomId?: unknown } | null)?.roomId;
   return typeof id === "string" ? id.trim() : "";
+}
+
+function leerUid(datos: unknown): string {
+  const uid = (datos as { uid?: unknown } | null)?.uid;
+  return typeof uid === "string" && uid.length <= 200 ? uid : "";
 }
 
 // Busca el nombre de usuario y el avatar de la persona en Firestore.
@@ -60,32 +71,52 @@ function avisarPresencia(io: Server, sala: string) {
   io.to(sala).emit("presencia", { roomId: sala, personas });
 }
 
+type Modulos = {
+  video: Senalizacion;
+  participacion: ReturnType<typeof crearParticipacion>;
+  moderacion: ReturnType<typeof crearModeracion>;
+};
+
+const conexionesDe = (sala: string, uid: string) =>
+  [...(personasPorSala.get(sala) ?? [])].filter(([, p]) => p.uid === uid).map(([socketId]) => socketId);
+
+// Si ya no queda nadie adentro ni esperando, se olvida todo lo de la sala.
+function olvidarSiQuedaVacia({ participacion, moderacion }: Modulos, sala: string) {
+  if (personasPorSala.has(sala) || moderacion.hayEsperando(sala)) return;
+  dejarEscuchaPorSala.get(sala)?.();
+  dejarEscuchaPorSala.delete(sala);
+  participacion.olvidarSala(sala);
+  moderacion.olvidarSala(sala);
+}
+
 // Saca a una conexión de una sala y avisa a los demás.
 // Si estaba en la videollamada de esa sala, también sale de ella.
-function sacarDeLaSala(io: Server, video: Senalizacion, socket: Socket, sala: string) {
-  video.salirDeSala(socket.id, sala);
+function sacarDeLaSala(io: Server, modulos: Modulos, socket: Pick<Socket, "id" | "leave">, sala: string) {
+  modulos.video.salirDeSala(socket.id, sala);
   socket.leave(sala);
   const conexiones = personasPorSala.get(sala);
-  if (!conexiones) return;
+  const persona = conexiones?.get(socket.id);
+  if (!conexiones || !persona) return;
   conexiones.delete(socket.id);
-  if (conexiones.size === 0) {
-    personasPorSala.delete(sala);
-    dejarEscuchaPorSala.get(sala)?.();
-    dejarEscuchaPorSala.delete(sala);
-  }
+  if (conexiones.size === 0) personasPorSala.delete(sala);
+  // Con otra pestaña abierta sigue en la sala, y su mano sigue levantada.
+  if (conexionesDe(sala, persona.uid).length === 0) modulos.participacion.cambiarMano(sala, persona.uid, false);
+  olvidarSiQuedaVacia(modulos, sala);
   avisarPresencia(io, sala);
 }
 
-function notificarSalaEliminada(io: Server, video: Senalizacion, sala: string) {
-  video.cerrarSala(sala);
-  io.to(sala).emit("sala-eliminada", { roomId: sala });
+function notificarSalaEliminada(io: Server, modulos: Modulos, sala: string) {
+  modulos.video.cerrarSala(sala);
+  io.to([sala, ...modulos.moderacion.conexionesEsperando(sala)]).emit("sala-eliminada", { roomId: sala });
   io.in(sala).socketsLeave(sala);
   personasPorSala.delete(sala);
   dejarEscuchaPorSala.get(sala)?.();
   dejarEscuchaPorSala.delete(sala);
+  modulos.participacion.olvidarSala(sala);
+  modulos.moderacion.olvidarSala(sala);
 }
 
-function escucharCambiosDeSala(io: Server, video: Senalizacion, sala: string) {
+function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
   if (dejarEscuchaPorSala.has(sala)) return;
 
   let primerSnapshot = true;
@@ -95,7 +126,7 @@ function escucharCambiosDeSala(io: Server, video: Senalizacion, sala: string) {
       if (primerSnapshot) {
         primerSnapshot = false;
         if (!documento.exists) {
-          notificarSalaEliminada(io, video, sala);
+          notificarSalaEliminada(io, modulos, sala);
           return;
         }
         nombreAnterior = documento.get("nombre");
@@ -103,7 +134,7 @@ function escucharCambiosDeSala(io: Server, video: Senalizacion, sala: string) {
       }
 
       if (!documento.exists) {
-        notificarSalaEliminada(io, video, sala);
+        notificarSalaEliminada(io, modulos, sala);
         return;
       }
 
@@ -131,6 +162,15 @@ export function registrarSalas(io: Server) {
     config: env.video,
     personaEnSala: (socketId, sala) => personasPorSala.get(sala)?.get(socketId),
   });
+  const participacion = crearParticipacion(io);
+  const moderacion = crearModeracion({
+    io,
+    guardar: (sala, cambios) => db.collection("rooms").doc(sala).update(cambios),
+    buscarPersona,
+    conexionesDe,
+    personasEn: (sala) => [...(personasPorSala.get(sala)?.values() ?? [])],
+  });
+  const modulos: Modulos = { video, participacion, moderacion };
 
   io.on("connection", (socket) => {
     // 1. Unirse a una sala
@@ -150,13 +190,31 @@ export function registrarSalas(io: Server) {
         }
 
         const persona = await buscarPersona(socket.data.uid);
+        if (!socket.connected) return; // cerró la pestaña mientras se consultaba
+
+        // Expulsados y sala de espera. Desde aquí no hay «await»: nada puede cambiar entre revisar y entrar.
+        moderacion.cargar(sala, documento.data() ?? {});
+        const entrada = moderacion.entrada(sala, persona.uid);
+        if (entrada === "expulsado") {
+          olvidarSiQuedaVacia(modulos, sala);
+          return responder(respuesta, { ok: false, codigo: "EXPULSADO", error: "El anfitrión te sacó de esta sala." });
+        }
+        if (entrada === "espera") {
+          moderacion.esperar(sala, socket.id, persona);
+          escucharCambiosDeSala(io, modulos, sala);
+          return responder(respuesta, { ok: false, codigo: "EN_ESPERA", error: "Espera a que el anfitrión te acepte." });
+        }
+
         socket.join(sala);
         if (!personasPorSala.has(sala)) personasPorSala.set(sala, new Map());
         personasPorSala.get(sala)!.set(socket.id, persona);
-        escucharCambiosDeSala(io, video, sala);
+        escucharCambiosDeSala(io, modulos, sala);
 
         avisarPresencia(io, sala);
         responder(respuesta, { ok: true });
+        // Quien llega tarde ve las manos levantadas, y el anfitrión, quién espera.
+        if (participacion.manos(sala).length > 0) socket.emit("manos", { roomId: sala, manos: participacion.manos(sala) });
+        if (moderacion.esAnfitrion(sala, persona.uid)) await moderacion.avisarAnfitrion(sala);
       } catch (error) {
         console.error("[salas] Falló el manejo de unirse.", { code: codigoErrorSeguro(error) });
         responder(respuesta, { ok: false, error: ERROR_GENERAL });
@@ -200,19 +258,113 @@ export function registrarSalas(io: Server) {
     // 3. Salir de una sala (la conexión sigue abierta)
     socket.on("salir", (datos: unknown, respuesta?: Respuesta) => {
       const sala = leerIdDeSala(datos);
-      if (sala) sacarDeLaSala(io, video, socket, sala);
+      if (sala) {
+        sacarDeLaSala(io, modulos, socket, sala);
+        moderacion.dejarDeEsperar(socket.id, sala).forEach((s) => olvidarSiQuedaVacia(modulos, s));
+      }
       responder(respuesta, { ok: true });
     });
 
     // 4. Se cerró la pestaña o se cayó internet: sacarlo de todas sus salas.
     socket.on("disconnecting", () => {
       for (const sala of socket.rooms) {
-        if (sala !== socket.id) sacarDeLaSala(io, video, socket, sala);
+        if (sala !== socket.id) sacarDeLaSala(io, modulos, socket, sala);
       }
+      moderacion.dejarDeEsperar(socket.id).forEach((sala) => olvidarSiQuedaVacia(modulos, sala));
       video.olvidarConexion(socket.id);
+      participacion.olvidarPersona(socket.data.uid);
     });
 
     // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono, pantalla y salir (ver senalizacion.ts).
     video.registrar(socket);
+
+    // Registra un evento de la sala: solo para quien ya entró, y siempre con respuesta.
+    // «manejar» devuelve un texto si algo no se pudo hacer, o nada si todo salió bien.
+    function escuchar(evento: string, manejar: (sala: string, datos: unknown) => Promise<string | void> | string | void) {
+      socket.on(evento, async (datos: unknown, respuesta?: Respuesta) => {
+        const sala = leerIdDeSala(datos);
+        if (!personasPorSala.get(sala)?.has(socket.id)) {
+          return responder(respuesta, { ok: false, error: "Primero debes entrar a la sala." });
+        }
+        try {
+          const error = await manejar(sala, datos);
+          responder(respuesta, error ? { ok: false, error } : { ok: true });
+        } catch (error) {
+          console.error(`[salas] Falló el manejo de ${evento}.`, { code: codigoErrorSeguro(error) });
+          responder(respuesta, { ok: false, error: ERROR_GENERAL });
+        }
+      });
+    }
+
+    // Igual, pero solo para el anfitrión. Que el botón esté escondido en la pantalla no basta.
+    function escucharAnfitrion(evento: string, manejar: (sala: string, datos: unknown) => Promise<string | void> | string | void) {
+      escuchar(evento, (sala, datos) => {
+        if (!moderacion.esAnfitrion(sala, socket.data.uid)) {
+          console.warn(`[salas] ${evento} rechazado: no es el anfitrión.`, { sala, uid: socket.data.uid });
+          return ERROR_SOLO_ANFITRION;
+        }
+        return manejar(sala, datos);
+      });
+    }
+
+    // 6. Participación: levantar la mano y reaccionar.
+    escuchar("mano:estado", (sala, datos) => {
+      const levantada = (datos as { levantada?: unknown }).levantada;
+      if (typeof levantada !== "boolean") return ERROR_DATOS;
+      participacion.cambiarMano(sala, socket.data.uid, levantada);
+    });
+
+    escuchar("reaccion", (sala, datos) => {
+      const emoji = (datos as { emoji?: unknown }).emoji;
+      if (typeof emoji !== "string" || !REACCIONES.includes(emoji)) return ERROR_DATOS;
+      if (!participacion.puedeReaccionar(socket.data.uid)) return "Vas muy rápido. Espera unos segundos.";
+      const username = personasPorSala.get(sala)!.get(socket.id)!.username;
+      io.to(sala).emit("reaccion", { roomId: sala, uid: socket.data.uid, username, emoji });
+    });
+
+    // 7. Acciones del anfitrión.
+    // Silenciar: el servidor se lo pide al navegador de esa persona, que apaga su micrófono y avisa con «medios:estado».
+    // No existe lo contrario (encender el micrófono de otro), por privacidad.
+    escucharAnfitrion("anfitrion:silenciar", (sala, datos) => {
+      const conexiones = video.conexionesDe(sala, leerUid(datos));
+      if (conexiones.length === 0) return "Esa persona no está en la videollamada.";
+      io.to(conexiones).emit("anfitrion:silenciado", { roomId: sala });
+    });
+
+    escucharAnfitrion("anfitrion:detener-pantalla", (sala, datos) => {
+      const socketId = video.detenerPantalla(sala, leerUid(datos));
+      if (!socketId) return "Esa persona ya no está compartiendo su pantalla.";
+      io.to(socketId).emit("anfitrion:pantalla-detenida", { roomId: sala });
+    });
+
+    escucharAnfitrion("anfitrion:bajar-mano", (sala, datos) => participacion.cambiarMano(sala, leerUid(datos), false));
+
+    escucharAnfitrion("anfitrion:expulsar", async (sala, datos) => {
+      const uid = leerUid(datos);
+      if (moderacion.esAnfitrion(sala, uid)) return "No puedes sacarte a ti de la sala.";
+      if (conexionesDe(sala, uid).length === 0) return ERROR_NO_ESTA;
+      await moderacion.expulsar(sala, uid); // primero se guarda: si falla, no se saca a nadie
+      for (const socketId of conexionesDe(sala, uid)) {
+        io.to(socketId).emit("expulsado", { roomId: sala });
+        const conexion = io.sockets.sockets.get(socketId);
+        if (conexion) sacarDeLaSala(io, modulos, conexion, sala);
+      }
+      await moderacion.avisarAnfitrion(sala);
+    });
+
+    escucharAnfitrion("anfitrion:readmitir", (sala, datos) => moderacion.readmitir(sala, leerUid(datos)));
+
+    escucharAnfitrion("anfitrion:sala-espera", (sala, datos) => {
+      const activa = (datos as { activa?: unknown }).activa;
+      if (typeof activa !== "boolean") return ERROR_DATOS;
+      return moderacion.cambiarSalaEspera(sala, activa);
+    });
+
+    escucharAnfitrion("anfitrion:admitir", (sala, datos) => {
+      const aceptar = (datos as { aceptar?: unknown }).aceptar;
+      const uid = leerUid(datos);
+      if (typeof aceptar !== "boolean" || !uid) return ERROR_DATOS;
+      return moderacion.resolverEspera(sala, uid, aceptar);
+    });
   });
 }
