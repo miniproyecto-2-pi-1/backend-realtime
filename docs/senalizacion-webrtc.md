@@ -31,7 +31,9 @@ El código está en [`src/senalizacion.ts`](../src/senalizacion.ts) y la configu
 
 ## Eventos
 
-`Par = { socketId: string, uid: string, username: string, avatar: number, camara: boolean, microfono: boolean }`
+`Par = { socketId: string, uid: string, username: string, avatar: number, camara: boolean, microfono: boolean, pantalla?: true }`
+
+`pantalla` solo viene (en `true`) mientras ese par comparte su pantalla.
 
 Todos los eventos del navegador al servidor reciben un acuse `{ ok: boolean, error?: string, ... }`.
 El texto de `error` se puede mostrar tal cual a la persona.
@@ -41,6 +43,8 @@ El texto de `error` se puede mostrar tal cual a la persona.
 | `webrtc:entrar` | navegador → servidor | `{ roomId, camara, microfono }` | Entra a la videollamada de una sala en la que ya está por `unirse`. Acuse: `{ ok: true, iceServers, pares }`, donde `pares` son los que ya estaban (sin incluir a quien entra). Si ya estaba, actualiza su estado y responde igual (idempotente): no se repite `webrtc:par-entro` y, si cambió la cámara o el micrófono, se emite `medios:estado`. | `"Primero debes entrar a la sala."` · `"La videollamada está llena (máximo N personas). Puedes seguir usando el chat."` · `"Los datos enviados no son válidos."` |
 | `webrtc:senal` | navegador → servidor | `{ roomId, para, senal }` | Reenvía una oferta, respuesta o candidato ICE **solo** a `para` (un `socketId`). Acuse: `{ ok: true }`. | `"Esa persona ya no está en la videollamada."` (quien envía o `para` no están en la videollamada de esa sala, o `para` es uno mismo) · `"La señal no es válida: debe ser un objeto."` · `"La señal es demasiado grande (máximo 64 KB)."` · `"Estás enviando demasiadas señales. Espera unos segundos e intenta de nuevo."` · `"Los datos enviados no son válidos."` |
 | `medios:estado` | navegador → servidor | `{ roomId, camara, microfono }` | Guarda el estado de cámara y micrófono y lo emite a toda la videollamada, incluido quien lo envía. Acuse: `{ ok: true }`. | `"No estás en la videollamada de esta sala."` · `"Los datos enviados no son válidos."` |
+| `pantalla:estado` | navegador → servidor | `{ roomId, compartiendo }` | Empieza o deja de compartir la pantalla. Una persona a la vez. Lo emite a toda la videollamada, incluido quien lo envía. Acuse: `{ ok: true }`. | `"<nombre> ya está compartiendo su pantalla. Espera a que termine."` · `"No estás en la videollamada de esta sala."` · `"Los datos enviados no son válidos."` |
+| `pantalla:estado` | servidor → navegador | `{ roomId, socketId, compartiendo }` | A todos los de la videollamada cuando alguien empieza o deja de compartir. | — |
 | `webrtc:salir` | navegador → servidor | `{ roomId }` | Sale de la videollamada (sigue en el chat). Si no estaba, también responde `{ ok: true }`. | `"Los datos enviados no son válidos."` |
 | `webrtc:par-entro` | servidor → navegador | `{ roomId, par: Par }` | A los que ya estaban, cuando alguien entra. **No** se le envía a quien entra. | — |
 | `webrtc:senal` | servidor → navegador | `{ roomId, de, senal }` | Al destinatario de una señal. `de` es el `socketId` de quien la envió. | — |
@@ -131,6 +135,18 @@ sequenceDiagram
     S->>A: webrtc:par-salio { roomId, socketId: B }
     Note over A: A cierra su conexión con B y deja de mostrarlo
 ```
+
+## Compartir pantalla (US-14) y estados (US-13)
+
+- **La imagen no pasa por el servidor.** El navegador cambia la pista de video que ya envía por la de la
+  pantalla (`RTCRtpSender.replaceTrack`), sin cortar la llamada ni volver a negociar. Al detener, vuelve a
+  poner la pista de la cámara si estaba encendida.
+- **Orden recomendado:** pedir la pantalla (`getDisplayMedia`), enviar `pantalla:estado` y, solo si responde
+  `ok`, cambiar la pista. Si responde error, detener la pantalla y mostrar el mensaje.
+- **Quien llega tarde** recibe en `pares` la cámara, el micrófono y `pantalla` de cada persona.
+- **Si quien comparte sale**, cierra la pestaña o se le cae internet, llega `webrtc:par-salio` y el turno queda
+  libre. Al reconectarse hay que volver a entrar y, si sigue compartiendo, volver a enviar `pantalla:estado`.
+- **Una pantalla a la vez** es una decisión nuestra (la historia no lo define).
 
 ## Límites
 
