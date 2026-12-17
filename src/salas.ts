@@ -8,6 +8,7 @@
 import type { Server, Socket } from "socket.io";
 import { env } from "./config/env.js";
 import { db } from "./config/firebase.js";
+import { crearLimitador } from "./limites.js";
 import { crearModeracion, type Persona } from "./moderacion.js";
 import { crearParticipacion, REACCIONES } from "./participacion.js";
 import { crearSenalizacion, type Senalizacion } from "./senalizacion.js";
@@ -17,7 +18,10 @@ type Resultado = { ok: boolean; error?: string; codigo?: "EN_ESPERA" | "EXPULSAD
 type Respuesta = (resultado: Resultado) => void;
 
 const MAXIMO_TEXTO = 1000;
+export const MAXIMO_MENSAJES = 10; // por persona, en cada ventana de tiempo
+export const VENTANA_MENSAJES_MS = 10_000;
 const ERROR_GENERAL = "No pudimos completar la acción. Intenta de nuevo.";
+const ERROR_DEMASIADOS_MENSAJES = "Estás enviando mensajes muy rápido. Espera unos segundos e intenta de nuevo.";
 const ERROR_SOLO_ANFITRION = "Solo el anfitrión puede hacer esto.";
 const ERROR_NO_ESTA = "Esa persona ya no está en la sala.";
 const ERROR_DATOS = "Los datos enviados no son válidos.";
@@ -26,6 +30,8 @@ const ERROR_DATOS = "Los datos enviados no son válidos.";
 // sala -> (conexión -> persona)
 const personasPorSala = new Map<string, Map<string, Persona>>();
 const dejarEscuchaPorSala = new Map<string, () => void>();
+// Cuántos mensajes lleva cada persona (por uid, así que varias pestañas suman) en la ventana actual.
+const limiteMensajes = crearLimitador(MAXIMO_MENSAJES, VENTANA_MENSAJES_MS);
 
 // Responde al navegador. Si el navegador no pidió respuesta, no hace nada.
 function responder(respuesta: Respuesta | undefined, resultado: Resultado) {
@@ -231,6 +237,9 @@ export function registrarSalas(io: Server) {
         if (!socket.rooms.has(sala)) {
           return responder(respuesta, { ok: false, error: "Primero únete a la sala." });
         }
+        if (!limiteMensajes.permitir(socket.data.uid as string)) {
+          return responder(respuesta, { ok: false, error: ERROR_DEMASIADOS_MENSAJES });
+        }
         if (!texto) return responder(respuesta, { ok: false, error: "Escribe un mensaje." });
         if (texto.length > MAXIMO_TEXTO) {
           return responder(respuesta, {
@@ -274,6 +283,7 @@ export function registrarSalas(io: Server) {
       moderacion.dejarDeEsperar(socket.id).forEach((sala) => olvidarSiQuedaVacia(modulos, sala));
       video.olvidarConexion(socket.id);
       participacion.olvidarPersona(socket.data.uid);
+      limiteMensajes.olvidar(socket.data.uid);
     });
 
     // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono, pantalla y salir (ver senalizacion.ts).

@@ -21,7 +21,7 @@ Del navegador al servidor. Todos reciben una respuesta (`{ ok: true }` o `{ ok: 
 | Evento | Datos | Qué hace |
 |---|---|---|
 | `unirse` | `{ roomId }` | Entra a la sala si existe y si el anfitrión lo permite (ver «Participar y moderar») |
-| `mensaje` | `{ roomId, texto }` | Guarda y reenvía el mensaje a la sala |
+| `mensaje` | `{ roomId, texto }` | Guarda y reenvía el mensaje a la sala. Máximo 1000 caracteres y 10 mensajes cada 10 segundos por persona |
 | `salir` | `{ roomId }` | Sale de la sala (la conexión sigue abierta) |
 
 Del servidor al navegador:
@@ -53,11 +53,13 @@ quién entra, quién sale y quién apagó la cámara o el micrófono.
 | `webrtc:entrar` | navegador → servidor | `{ roomId, camara, microfono }` → acuse `{ ok, iceServers, pares }` |
 | `webrtc:senal` | navegador → servidor | `{ roomId, para, senal }` |
 | `medios:estado` | navegador → servidor | `{ roomId, camara, microfono }` |
+| `pantalla:estado` | navegador → servidor | `{ roomId, compartiendo }`. Una sola persona comparte a la vez; si otra lo intenta, responde con su nombre |
 | `webrtc:salir` | navegador → servidor | `{ roomId }` |
 | `webrtc:par-entro` | servidor → navegador | `{ roomId, par }` |
 | `webrtc:senal` | servidor → navegador | `{ roomId, de, senal }` |
 | `webrtc:par-salio` | servidor → navegador | `{ roomId, socketId }` |
 | `medios:estado` | servidor → navegador | `{ roomId, socketId, camara, microfono }` |
+| `pantalla:estado` | servidor → navegador | `{ roomId, socketId, compartiendo }`. Quien entra tarde ve `pantalla: true` en la persona que comparte |
 
 Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md](docs/senalizacion-webrtc.md).
 
