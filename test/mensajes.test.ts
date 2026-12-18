@@ -1,10 +1,10 @@
-// Responder a un mensaje concreto, con salas.ts REAL y un Firestore falso en memoria.
+// Responder a un mensaje concreto y fijar un mensaje (solo el anfitrión), con salas.ts REAL y un Firestore falso en memoria.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Server } from "socket.io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { conectarCliente, type Cliente } from "./ayudas.js";
+import { conectarCliente, pausa, type Cliente } from "./ayudas.js";
 
 type Datos = Record<string, unknown>;
 type Documento = { exists: boolean; get: (campo: string) => unknown; data: () => Datos };
@@ -135,5 +135,41 @@ describe("responder a un mensaje", () => {
     for (const respondeA of ["a/b", 42, "", "y".repeat(101)]) {
       expect(await ana.pedir("mensaje", { roomId: "sala-1", texto: "hola", respondeA })).toEqual({ ok: false, error: "Los datos enviados no son válidos." });
     }
+  });
+});
+describe("fijar un mensaje", () => {
+  it("solo el anfitrión puede fijar y quitar; todos ven el cambio", async () => {
+    const anfitrion = await entrar("uid-anfitrion");
+    const ana = await entrar("uid-ana");
+    await ana.pedir("mensaje", { roomId: "sala-1", texto: "Entrega el viernes" });
+
+    expect(await ana.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1", mensajeId: "m1" })).toEqual({ ok: false, error: "Solo el anfitrión puede hacer esto." });
+    expect(firestore.salas.get("sala-1")).not.toHaveProperty("mensajeFijado");
+
+    expect(await anfitrion.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1", mensajeId: "m1" })).toEqual({ ok: true });
+    const fijado = { id: "m1", uid: "uid-ana", username: "nombre-uid-ana", texto: "Entrega el viernes" };
+    for (const cliente of [anfitrion, ana]) {
+      await vi.waitFor(() => expect(cliente.recibidos("mensaje-fijado").at(-1)).toEqual({ roomId: "sala-1", mensaje: expect.objectContaining(fijado) }));
+    }
+
+    expect(await anfitrion.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1" })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(ana.recibidos("mensaje-fijado").at(-1)).toEqual({ roomId: "sala-1", mensaje: null }));
+    expect(firestore.salas.get("sala-1")).not.toHaveProperty("mensajeFijado");
+  });
+
+  it("quien llega después recibe el mensaje que ya estaba fijado", async () => {
+    const anfitrion = await entrar("uid-anfitrion");
+    await anfitrion.pedir("mensaje", { roomId: "sala-1", texto: "Reglas del grupo" });
+    await anfitrion.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1", mensajeId: "m1" });
+    await pausa(50);
+
+    const tarde = await entrar("uid-tarde");
+    await vi.waitFor(() => expect(tarde.recibidos("mensaje-fijado").at(-1)).toEqual({ roomId: "sala-1", mensaje: expect.objectContaining({ id: "m1", texto: "Reglas del grupo" }) }));
+  });
+
+  it("no fija un mensaje que no existe", async () => {
+    const anfitrion = await entrar("uid-anfitrion");
+    expect(await anfitrion.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1", mensajeId: "no-existe" })).toEqual({ ok: false, error: "Ese mensaje ya no existe." });
+    expect(await anfitrion.pedir("anfitrion:fijar-mensaje", { roomId: "sala-1", mensajeId: "a/b" })).toEqual({ ok: false, error: "Los datos enviados no son válidos." });
   });
 });

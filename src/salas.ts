@@ -7,6 +7,7 @@
 
 import type { Server, Socket } from "socket.io";
 import { env } from "./config/env.js";
+import { FieldValue } from "firebase-admin/firestore";
 import { db } from "./config/firebase.js";
 import { crearLimitador } from "./limites.js";
 import { crearModeracion, type Persona } from "./moderacion.js";
@@ -37,6 +38,15 @@ function citaDe(id: string, datos: Record<string, unknown>) {
     username: String(datos.username ?? "Sin nombre"),
     texto: String(datos.texto ?? "").slice(0, MAXIMO_CITA),
   };
+}
+
+// El mensaje fijado como se guarda en la sala. Si el dato no tiene la forma esperada, se trata como «sin mensaje fijado».
+type MensajeFijado = ReturnType<typeof citaDe> & { creadoEn: string };
+function leerFijado(valor: unknown): MensajeFijado | null {
+  if (typeof valor !== "object" || valor === null) return null;
+  const { id, uid, username, texto, creadoEn } = valor as Record<string, unknown>;
+  if (![id, uid, username, texto, creadoEn].every((campo) => typeof campo === "string")) return null;
+  return { id, uid, username, texto, creadoEn } as MensajeFijado;
 }
 
 // El ID de un mensaje que llega del navegador: un texto corto, sin «/» (no puede apuntar a otra ruta de Firestore).
@@ -145,6 +155,7 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
 
   let primerSnapshot = true;
   let nombreAnterior: unknown;
+  let fijadoAnterior = "";
   const dejarEscucha = db.collection("rooms").doc(sala).onSnapshot(
     (documento) => {
       if (primerSnapshot) {
@@ -154,6 +165,7 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
           return;
         }
         nombreAnterior = documento.get("nombre");
+        fijadoAnterior = JSON.stringify(leerFijado(documento.get("mensajeFijado")));
         return;
       }
 
@@ -167,6 +179,13 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
         io.to(sala).emit("sala-actualizada", { roomId: sala, nombre });
       }
       nombreAnterior = nombre;
+
+      // El anfitrión fijó, cambió o quitó el mensaje fijado: se avisa a toda la sala.
+      const fijado = leerFijado(documento.get("mensajeFijado"));
+      if (JSON.stringify(fijado) !== fijadoAnterior) {
+        fijadoAnterior = JSON.stringify(fijado);
+        io.to(sala).emit("mensaje-fijado", { roomId: sala, mensaje: fijado });
+      }
     },
     (error) => {
       console.error(`[salas] No se pudo escuchar cambios en la sala ${sala}:`, error);
@@ -236,6 +255,8 @@ export function registrarSalas(io: Server) {
 
         avisarPresencia(io, sala);
         responder(respuesta, { ok: true });
+        // Quien llega tarde ve también el mensaje fijado (o «ninguno», por si tenía en pantalla uno que ya no vale).
+        socket.emit("mensaje-fijado", { roomId: sala, mensaje: leerFijado(documento.get("mensajeFijado")) });
         // Quien llega tarde ve las manos levantadas, y el anfitrión, quién espera. La lista va aunque esté vacía: quien
         // vuelve tras una caída puede tener en pantalla una que ya no vale.
         socket.emit("manos", { roomId: sala, manos: participacion.manos(sala) });
@@ -347,6 +368,23 @@ export function registrarSalas(io: Server) {
         return manejar(sala, datos);
       });
     }
+
+    // Fijar un mensaje arriba del chat (solo el anfitrión). Sin «mensajeId» se quita el que estaba fijado. Se guarda en la
+    // sala y el aviso a todos sale de escuchar los cambios de la sala (escucharCambiosDeSala), así también llega por otras vías.
+    escucharAnfitrion("anfitrion:fijar-mensaje", async (sala, datos) => {
+      const pedido = (datos as { mensajeId?: unknown }).mensajeId;
+      const referencia = db.collection("rooms").doc(sala);
+      if (pedido === undefined || pedido === null) {
+        await referencia.update({ mensajeFijado: FieldValue.delete() });
+        return;
+      }
+      const idMensaje = leerIdDeMensaje(pedido);
+      if (!idMensaje) return ERROR_DATOS;
+      const original = await referencia.collection("messages").doc(idMensaje).get();
+      if (!original.exists) return ERROR_MENSAJE_NO_EXISTE;
+      const datosOriginal = original.data() ?? {};
+      await referencia.update({ mensajeFijado: { ...citaDe(idMensaje, datosOriginal), creadoEn: String(datosOriginal.creadoEn ?? "") } });
+    });
 
     // 6. Participación: levantar la mano y reaccionar.
     escuchar("mano:estado", (sala, datos) => {
