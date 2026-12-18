@@ -47,7 +47,7 @@ vi.mock("../src/config/firebase.js", () => ({
   },
 }));
 
-const { registrarSalas } = await import("../src/salas.js");
+const { registrarSalas, MAXIMO_MENSAJES, VENTANA_MENSAJES_MS } = await import("../src/salas.js");
 
 let io: Server;
 let url: string;
@@ -166,5 +166,41 @@ describe("salas.ts + videollamada", () => {
     );
     await pausa();
     expect(soloChat.recibidos("webrtc:par-entro")).toEqual([]);
+  });
+});
+
+describe("límite de mensajes del chat", () => {
+  const escribir = (cliente: Cliente, texto = "hola") => cliente.pedir("mensaje", { roomId: "sala-1", texto });
+
+  it("deja escribir hasta el máximo y rechaza los mensajes seguidos que sobran", async () => {
+    const a = await conectar("uid-a");
+    await a.unirse("sala-1");
+    for (let i = 0; i < MAXIMO_MENSAJES; i++) expect(await escribir(a)).toEqual({ ok: true });
+
+    expect(await escribir(a)).toEqual({
+      ok: false,
+      error: "Estás enviando mensajes muy rápido. Espera unos segundos e intenta de nuevo.",
+    });
+  });
+
+  it("el límite es de cada persona: las demás siguen escribiendo", async () => {
+    const a = await conectar("uid-a");
+    const b = await conectar("uid-b");
+    await a.unirse("sala-1");
+    await b.unirse("sala-1");
+    for (let i = 0; i <= MAXIMO_MENSAJES; i++) await escribir(a);
+
+    expect(await escribir(b)).toEqual({ ok: true });
+  });
+
+  it("pasada la ventana, vuelve a poder escribir", async () => {
+    const a = await conectar("uid-a");
+    await a.unirse("sala-1");
+    for (let i = 0; i <= MAXIMO_MENSAJES; i++) await escribir(a);
+    expect((await escribir(a)).ok).toBe(false);
+
+    const ahora = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(ahora + VENTANA_MENSAJES_MS + 1);
+    expect(await escribir(a)).toEqual({ ok: true });
   });
 });

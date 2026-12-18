@@ -21,16 +21,17 @@ Del navegador al servidor. Todos reciben una respuesta (`{ ok: true }` o `{ ok: 
 | Evento | Datos | Qué hace |
 |---|---|---|
 | `unirse` | `{ roomId }` | Entra a la sala si existe y si el anfitrión lo permite (ver «Participar y moderar») |
-| `mensaje` | `{ roomId, texto }` | Guarda y reenvía el mensaje a la sala |
+| `mensaje` | `{ roomId, texto, respondeA? }` | Guarda y reenvía el mensaje a la sala. Máximo 1000 caracteres y 10 mensajes cada 10 segundos por persona. `respondeA` es el ID de un mensaje de esa sala: si no existe responde `ok: false` |
 | `salir` | `{ roomId }` | Sale de la sala (la conexión sigue abierta) |
 
 Del servidor al navegador:
 
 | Evento | Datos | Cuándo llega |
 |---|---|---|
-| `mensaje` | `{ id, uid, username, texto, creadoEn }` | Alguien de la sala escribió |
+| `mensaje` | `{ id, uid, username, texto, creadoEn, respondeA? }` | Alguien de la sala escribió. `respondeA` (si responde a otro mensaje) es `{ id, uid, username, texto }` del original, con el texto cortado a 120 caracteres |
 | `presencia` | `{ roomId, personas: [{ uid, username, avatar }] }` | Alguien entró o salió |
 | `sala-actualizada` | `{ roomId, nombre }` | El anfitrión cambió el nombre de la sala |
+| `mensaje-fijado` | `{ roomId, mensaje }` | Cambió el mensaje fijado arriba del chat. `mensaje` es `{ id, uid, username, texto, creadoEn }`, o `null` si ya no hay ninguno. También llega al entrar a la sala |
 | `sala-eliminada` | `{ roomId }` | La sala fue eliminada; se desconecta a sus participantes |
 
 Los mensajes se guardan en Firestore en `rooms/{roomId}/messages`.
@@ -53,11 +54,13 @@ quién entra, quién sale y quién apagó la cámara o el micrófono.
 | `webrtc:entrar` | navegador → servidor | `{ roomId, camara, microfono }` → acuse `{ ok, iceServers, pares }` |
 | `webrtc:senal` | navegador → servidor | `{ roomId, para, senal }` |
 | `medios:estado` | navegador → servidor | `{ roomId, camara, microfono }` |
+| `pantalla:estado` | navegador → servidor | `{ roomId, compartiendo }`. Una sola persona comparte a la vez; si otra lo intenta, responde con su nombre |
 | `webrtc:salir` | navegador → servidor | `{ roomId }` |
 | `webrtc:par-entro` | servidor → navegador | `{ roomId, par }` |
 | `webrtc:senal` | servidor → navegador | `{ roomId, de, senal }` |
 | `webrtc:par-salio` | servidor → navegador | `{ roomId, socketId }` |
 | `medios:estado` | servidor → navegador | `{ roomId, socketId, camara, microfono }` |
+| `pantalla:estado` | servidor → navegador | `{ roomId, socketId, compartiendo }`. Quien entra tarde ve `pantalla: true` en la persona que comparte |
 
 Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md](docs/senalizacion-webrtc.md).
 
@@ -70,6 +73,8 @@ Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md]
 | `reaccion` | navegador → servidor | `{ roomId, emoji }` | 👍 👏 ❤️ 😂 😮 🎉. Máximo 10 cada 10 segundos por persona |
 | `reaccion` | servidor → sala | `{ roomId, uid, username, emoji }` | Alguien reaccionó |
 | `anfitrion:silenciar` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:silenciado { roomId }` a esa persona y su navegador apaga el micrófono |
+| `anfitrion:apagar-camara` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:camara-apagada { roomId }` a esa persona y su navegador apaga la cámara |
+| `anfitrion:fijar-mensaje` | navegador → servidor | `{ roomId, mensajeId? }` | Solo el anfitrión. Fija ese mensaje (debe existir en la sala) arriba del chat; sin `mensajeId` quita el fijado. Se guarda en la sala (`mensajeFijado`) y a todos les llega `mensaje-fijado` |
 | `anfitrion:detener-pantalla` | navegador → servidor | `{ roomId, uid }` | Libera el turno, avisa con `pantalla:estado` y le llega `anfitrion:pantalla-detenida { roomId }` |
 | `anfitrion:bajar-mano` | navegador → servidor | `{ roomId, uid }` | Baja la mano de otra persona |
 | `anfitrion:expulsar` | navegador → servidor | `{ roomId, uid }` | Le llega `expulsado { roomId }` y sale del chat y del video. No puede volver |
@@ -81,7 +86,7 @@ Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md]
 - Las acciones `anfitrion:*` de otra persona se rechazan con «Solo el anfitrión puede hacer esto.». El permiso se
   revisa en el servidor, con el `ownerUid` de la sala.
 - `unirse` puede responder `{ ok: false, codigo: "EN_ESPERA" | "EXPULSADO", error }`.
-- **Nadie puede encender el micrófono de otro**, por privacidad. Silenciar depende del navegador de esa persona: el
+- **Nadie puede encender el micrófono ni la cámara de otro**, por privacidad. Silenciar depende del navegador de esa persona: el
   audio va directo entre los participantes y el servidor no lo puede cortar. A quien insista se le puede sacar.
 - `salaEspera`, `admitidos` y `expulsados` se guardan en `rooms/{roomId}`: sobreviven a un reinicio, y `backend-api`
   los usa para no entregar el historial. Las manos y las reacciones solo viven en memoria.

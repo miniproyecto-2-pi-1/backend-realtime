@@ -7,7 +7,9 @@
 
 import type { Server, Socket } from "socket.io";
 import { env } from "./config/env.js";
+import { FieldValue } from "firebase-admin/firestore";
 import { db } from "./config/firebase.js";
+import { crearLimitador } from "./limites.js";
 import { crearModeracion, type Persona } from "./moderacion.js";
 import { crearParticipacion, REACCIONES } from "./participacion.js";
 import { crearSenalizacion, type Senalizacion } from "./senalizacion.js";
@@ -17,15 +19,47 @@ type Resultado = { ok: boolean; error?: string; codigo?: "EN_ESPERA" | "EXPULSAD
 type Respuesta = (resultado: Resultado) => void;
 
 const MAXIMO_TEXTO = 1000;
+export const MAXIMO_MENSAJES = 10; // por persona, en cada ventana de tiempo
+export const VENTANA_MENSAJES_MS = 10_000;
 const ERROR_GENERAL = "No pudimos completar la acción. Intenta de nuevo.";
+const ERROR_DEMASIADOS_MENSAJES = "Estás enviando mensajes muy rápido. Espera unos segundos e intenta de nuevo.";
 const ERROR_SOLO_ANFITRION = "Solo el anfitrión puede hacer esto.";
 const ERROR_NO_ESTA = "Esa persona ya no está en la sala.";
 const ERROR_DATOS = "Los datos enviados no son válidos.";
+const ERROR_MENSAJE_NO_EXISTE = "Ese mensaje ya no existe.";
+const MAXIMO_CITA = 120; // cuánto del mensaje original se guarda al responderle
+
+// Lo que se guarda de un mensaje para citarlo al responder: quién lo escribió y el inicio del texto.
+// Se copia dentro del mensaje nuevo, así se ve aunque el original quede lejos en el historial.
+function citaDe(id: string, datos: Record<string, unknown>) {
+  return {
+    id,
+    uid: String(datos.uid ?? ""),
+    username: String(datos.username ?? "Sin nombre"),
+    texto: String(datos.texto ?? "").slice(0, MAXIMO_CITA),
+  };
+}
+
+// El mensaje fijado como se guarda en la sala. Si el dato no tiene la forma esperada, se trata como «sin mensaje fijado».
+type MensajeFijado = ReturnType<typeof citaDe> & { creadoEn: string };
+function leerFijado(valor: unknown): MensajeFijado | null {
+  if (typeof valor !== "object" || valor === null) return null;
+  const { id, uid, username, texto, creadoEn } = valor as Record<string, unknown>;
+  if (![id, uid, username, texto, creadoEn].every((campo) => typeof campo === "string")) return null;
+  return { id, uid, username, texto, creadoEn } as MensajeFijado;
+}
+
+// El ID de un mensaje que llega del navegador: un texto corto, sin «/» (no puede apuntar a otra ruta de Firestore).
+function leerIdDeMensaje(valor: unknown): string | null {
+  return typeof valor === "string" && valor.length > 0 && valor.length <= 100 && !valor.includes("/") ? valor : null;
+}
 
 // Quién está en cada sala ahora mismo. Se guarda en memoria (se pierde si el servidor se reinicia).
 // sala -> (conexión -> persona)
 const personasPorSala = new Map<string, Map<string, Persona>>();
 const dejarEscuchaPorSala = new Map<string, () => void>();
+// Cuántos mensajes lleva cada persona (por uid, así que varias pestañas suman) en la ventana actual.
+const limiteMensajes = crearLimitador(MAXIMO_MENSAJES, VENTANA_MENSAJES_MS);
 
 // Responde al navegador. Si el navegador no pidió respuesta, no hace nada.
 function responder(respuesta: Respuesta | undefined, resultado: Resultado) {
@@ -121,6 +155,7 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
 
   let primerSnapshot = true;
   let nombreAnterior: unknown;
+  let fijadoAnterior = "";
   const dejarEscucha = db.collection("rooms").doc(sala).onSnapshot(
     (documento) => {
       if (primerSnapshot) {
@@ -130,6 +165,7 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
           return;
         }
         nombreAnterior = documento.get("nombre");
+        fijadoAnterior = JSON.stringify(leerFijado(documento.get("mensajeFijado")));
         return;
       }
 
@@ -143,6 +179,13 @@ function escucharCambiosDeSala(io: Server, modulos: Modulos, sala: string) {
         io.to(sala).emit("sala-actualizada", { roomId: sala, nombre });
       }
       nombreAnterior = nombre;
+
+      // El anfitrión fijó, cambió o quitó el mensaje fijado: se avisa a toda la sala.
+      const fijado = leerFijado(documento.get("mensajeFijado"));
+      if (JSON.stringify(fijado) !== fijadoAnterior) {
+        fijadoAnterior = JSON.stringify(fijado);
+        io.to(sala).emit("mensaje-fijado", { roomId: sala, mensaje: fijado });
+      }
     },
     (error) => {
       console.error(`[salas] No se pudo escuchar cambios en la sala ${sala}:`, error);
@@ -212,6 +255,8 @@ export function registrarSalas(io: Server) {
 
         avisarPresencia(io, sala);
         responder(respuesta, { ok: true });
+        // Quien llega tarde ve también el mensaje fijado (o «ninguno», por si tenía en pantalla uno que ya no vale).
+        socket.emit("mensaje-fijado", { roomId: sala, mensaje: leerFijado(documento.get("mensajeFijado")) });
         // Quien llega tarde ve las manos levantadas, y el anfitrión, quién espera. La lista va aunque esté vacía: quien
         // vuelve tras una caída puede tener en pantalla una que ya no vale.
         socket.emit("manos", { roomId: sala, manos: participacion.manos(sala) });
@@ -231,6 +276,9 @@ export function registrarSalas(io: Server) {
         if (!socket.rooms.has(sala)) {
           return responder(respuesta, { ok: false, error: "Primero únete a la sala." });
         }
+        if (!limiteMensajes.permitir(socket.data.uid as string)) {
+          return responder(respuesta, { ok: false, error: ERROR_DEMASIADOS_MENSAJES });
+        }
         if (!texto) return responder(respuesta, { ok: false, error: "Escribe un mensaje." });
         if (texto.length > MAXIMO_TEXTO) {
           return responder(respuesta, {
@@ -239,12 +287,24 @@ export function registrarSalas(io: Server) {
           });
         }
 
+        // Responder a un mensaje concreto: debe existir en ESTA sala. Se guarda quién lo escribió y el inicio del texto.
+        let respondeA: ReturnType<typeof citaDe> | undefined;
+        const pedida = (datos as { respondeA?: unknown } | null)?.respondeA;
+        if (pedida !== undefined && pedida !== null) {
+          const idOriginal = leerIdDeMensaje(pedida);
+          if (!idOriginal) return responder(respuesta, { ok: false, error: ERROR_DATOS });
+          const original = await db.collection("rooms").doc(sala).collection("messages").doc(idOriginal).get();
+          if (!original.exists) return responder(respuesta, { ok: false, error: ERROR_MENSAJE_NO_EXISTE });
+          respondeA = citaDe(idOriginal, original.data() ?? {});
+        }
+
         const persona = personasPorSala.get(sala)?.get(socket.id);
         const mensaje = {
           uid: socket.data.uid as string,
           username: persona?.username ?? "Sin nombre",
           texto,
           creadoEn: new Date().toISOString(),
+          ...(respondeA ? { respondeA } : {}), // Firestore no acepta campos «undefined»
         };
 
         // Se guarda para el historial y luego se envía a todos los de la sala (incluido quien lo escribió).
@@ -274,6 +334,7 @@ export function registrarSalas(io: Server) {
       moderacion.dejarDeEsperar(socket.id).forEach((sala) => olvidarSiQuedaVacia(modulos, sala));
       video.olvidarConexion(socket.id);
       participacion.olvidarPersona(socket.data.uid);
+      limiteMensajes.olvidar(socket.data.uid);
     });
 
     // 5. Videollamada: entrar, señales WebRTC, cámara/micrófono, pantalla y salir (ver senalizacion.ts).
@@ -308,6 +369,23 @@ export function registrarSalas(io: Server) {
       });
     }
 
+    // Fijar un mensaje arriba del chat (solo el anfitrión). Sin «mensajeId» se quita el que estaba fijado. Se guarda en la
+    // sala y el aviso a todos sale de escuchar los cambios de la sala (escucharCambiosDeSala), así también llega por otras vías.
+    escucharAnfitrion("anfitrion:fijar-mensaje", async (sala, datos) => {
+      const pedido = (datos as { mensajeId?: unknown }).mensajeId;
+      const referencia = db.collection("rooms").doc(sala);
+      if (pedido === undefined || pedido === null) {
+        await referencia.update({ mensajeFijado: FieldValue.delete() });
+        return;
+      }
+      const idMensaje = leerIdDeMensaje(pedido);
+      if (!idMensaje) return ERROR_DATOS;
+      const original = await referencia.collection("messages").doc(idMensaje).get();
+      if (!original.exists) return ERROR_MENSAJE_NO_EXISTE;
+      const datosOriginal = original.data() ?? {};
+      await referencia.update({ mensajeFijado: { ...citaDe(idMensaje, datosOriginal), creadoEn: String(datosOriginal.creadoEn ?? "") } });
+    });
+
     // 6. Participación: levantar la mano y reaccionar.
     escuchar("mano:estado", (sala, datos) => {
       const levantada = (datos as { levantada?: unknown }).levantada;
@@ -332,6 +410,13 @@ export function registrarSalas(io: Server) {
       io.to(conexiones).emit("anfitrion:silenciado", { roomId: sala });
     });
 
+    // Igual que silenciar: el servidor solo avisa; el navegador de esa persona apaga su cámara.
+    // Nadie puede encender la cámara de otra persona, por privacidad.
+    escucharAnfitrion("anfitrion:apagar-camara", (sala, datos) => {
+      const conexiones = video.conexionesDe(sala, leerUid(datos));
+      if (conexiones.length === 0) return "Esa persona no está en la videollamada.";
+      io.to(conexiones).emit("anfitrion:camara-apagada", { roomId: sala });
+    });
     escucharAnfitrion("anfitrion:detener-pantalla", (sala, datos) => {
       const socketId = video.detenerPantalla(sala, leerUid(datos));
       if (!socketId) return "Esa persona ya no está compartiendo su pantalla.";
