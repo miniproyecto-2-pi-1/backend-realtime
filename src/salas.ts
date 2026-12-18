@@ -342,6 +342,13 @@ export function registrarSalas(io: Server) {
       io.to(conexiones).emit("anfitrion:silenciado", { roomId: sala });
     });
 
+    // Igual que silenciar: el servidor solo avisa; el navegador de esa persona apaga su cámara.
+    // Nadie puede encender la cámara de otra persona, por privacidad.
+    escucharAnfitrion("anfitrion:apagar-camara", (sala, datos) => {
+      const conexiones = video.conexionesDe(sala, leerUid(datos));
+      if (conexiones.length === 0) return "Esa persona no está en la videollamada.";
+      io.to(conexiones).emit("anfitrion:camara-apagada", { roomId: sala });
+    });
     escucharAnfitrion("anfitrion:detener-pantalla", (sala, datos) => {
       const socketId = video.detenerPantalla(sala, leerUid(datos));
       if (!socketId) return "Esa persona ya no está compartiendo su pantalla.";
