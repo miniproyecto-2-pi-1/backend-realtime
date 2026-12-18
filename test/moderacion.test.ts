@@ -171,6 +171,7 @@ describe("solo el anfitrión modera", () => {
     const b = await enVideo("b");
     for (const [evento, datos] of [
       ["anfitrion:silenciar", { uid: "b" }],
+      ["anfitrion:apagar-camara", { uid: "b" }],
       ["anfitrion:detener-pantalla", { uid: "b" }],
       ["anfitrion:expulsar", { uid: "b" }],
       ["anfitrion:readmitir", { uid: "b" }],
@@ -181,6 +182,7 @@ describe("solo el anfitrión modera", () => {
     }
     await pausa();
     expect(b.recibidos("anfitrion:silenciado")).toEqual([]);
+    expect(b.recibidos("anfitrion:camara-apagada")).toEqual([]);
     expect(b.recibidos("expulsado")).toEqual([]);
     expect(a.recibidos("moderacion:estado")).toEqual([]); // ni se entera de quién espera
     expect(firestore.salas.get(SALA)).toEqual({ nombre: "Sala", ownerUid: "jefe" });
@@ -200,6 +202,18 @@ describe("solo el anfitrión modera", () => {
     await pausa();
     expect(b.recibidos("anfitrion:silenciado")).toEqual([]);
     expect((await pedir(jefe, "anfitrion:silenciar", { uid: "nadie" })).ok).toBe(false);
+  });
+
+  it("apaga la cámara solo de la persona elegida", async () => {
+    const jefe = await enVideo("jefe");
+    const a = await enVideo("a");
+    const b = await enVideo("b");
+    expect(await pedir(jefe, "anfitrion:apagar-camara", { uid: "a" })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(a.recibidos("anfitrion:camara-apagada")).toEqual([{ roomId: SALA }]));
+    await pausa();
+    expect(b.recibidos("anfitrion:camara-apagada")).toEqual([]);
+    expect(a.recibidos("anfitrion:silenciado")).toEqual([]); // no toca el micrófono
+    expect((await pedir(jefe, "anfitrion:apagar-camara", { uid: "nadie" })).ok).toBe(false);
   });
 
   it("detiene la pantalla de otro y el turno queda libre", async () => {

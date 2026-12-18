@@ -70,6 +70,7 @@ Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md]
 | `reaccion` | navegador → servidor | `{ roomId, emoji }` | 👍 👏 ❤️ 😂 😮 🎉. Máximo 10 cada 10 segundos por persona |
 | `reaccion` | servidor → sala | `{ roomId, uid, username, emoji }` | Alguien reaccionó |
 | `anfitrion:silenciar` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:silenciado { roomId }` a esa persona y su navegador apaga el micrófono |
+| `anfitrion:apagar-camara` | navegador → servidor | `{ roomId, uid }` | Le llega `anfitrion:camara-apagada { roomId }` a esa persona y su navegador apaga la cámara |
 | `anfitrion:detener-pantalla` | navegador → servidor | `{ roomId, uid }` | Libera el turno, avisa con `pantalla:estado` y le llega `anfitrion:pantalla-detenida { roomId }` |
 | `anfitrion:bajar-mano` | navegador → servidor | `{ roomId, uid }` | Baja la mano de otra persona |
 | `anfitrion:expulsar` | navegador → servidor | `{ roomId, uid }` | Le llega `expulsado { roomId }` y sale del chat y del video. No puede volver |
@@ -81,7 +82,7 @@ Contrato completo (errores, límites y diagramas): [docs/senalizacion-webrtc.md]
 - Las acciones `anfitrion:*` de otra persona se rechazan con «Solo el anfitrión puede hacer esto.». El permiso se
   revisa en el servidor, con el `ownerUid` de la sala.
 - `unirse` puede responder `{ ok: false, codigo: "EN_ESPERA" | "EXPULSADO", error }`.
-- **Nadie puede encender el micrófono de otro**, por privacidad. Silenciar depende del navegador de esa persona: el
+- **Nadie puede encender el micrófono ni la cámara de otro**, por privacidad. Silenciar depende del navegador de esa persona: el
   audio va directo entre los participantes y el servidor no lo puede cortar. A quien insista se le puede sacar.
 - `salaEspera`, `admitidos` y `expulsados` se guardan en `rooms/{roomId}`: sobreviven a un reinicio, y `backend-api`
   los usa para no entregar el historial. Las manos y las reacciones solo viven en memoria.
