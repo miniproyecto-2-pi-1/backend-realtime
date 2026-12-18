@@ -25,6 +25,24 @@ const ERROR_DEMASIADOS_MENSAJES = "Estás enviando mensajes muy rápido. Espera 
 const ERROR_SOLO_ANFITRION = "Solo el anfitrión puede hacer esto.";
 const ERROR_NO_ESTA = "Esa persona ya no está en la sala.";
 const ERROR_DATOS = "Los datos enviados no son válidos.";
+const ERROR_MENSAJE_NO_EXISTE = "Ese mensaje ya no existe.";
+const MAXIMO_CITA = 120; // cuánto del mensaje original se guarda al responderle
+
+// Lo que se guarda de un mensaje para citarlo al responder: quién lo escribió y el inicio del texto.
+// Se copia dentro del mensaje nuevo, así se ve aunque el original quede lejos en el historial.
+function citaDe(id: string, datos: Record<string, unknown>) {
+  return {
+    id,
+    uid: String(datos.uid ?? ""),
+    username: String(datos.username ?? "Sin nombre"),
+    texto: String(datos.texto ?? "").slice(0, MAXIMO_CITA),
+  };
+}
+
+// El ID de un mensaje que llega del navegador: un texto corto, sin «/» (no puede apuntar a otra ruta de Firestore).
+function leerIdDeMensaje(valor: unknown): string | null {
+  return typeof valor === "string" && valor.length > 0 && valor.length <= 100 && !valor.includes("/") ? valor : null;
+}
 
 // Quién está en cada sala ahora mismo. Se guarda en memoria (se pierde si el servidor se reinicia).
 // sala -> (conexión -> persona)
@@ -248,12 +266,24 @@ export function registrarSalas(io: Server) {
           });
         }
 
+        // Responder a un mensaje concreto: debe existir en ESTA sala. Se guarda quién lo escribió y el inicio del texto.
+        let respondeA: ReturnType<typeof citaDe> | undefined;
+        const pedida = (datos as { respondeA?: unknown } | null)?.respondeA;
+        if (pedida !== undefined && pedida !== null) {
+          const idOriginal = leerIdDeMensaje(pedida);
+          if (!idOriginal) return responder(respuesta, { ok: false, error: ERROR_DATOS });
+          const original = await db.collection("rooms").doc(sala).collection("messages").doc(idOriginal).get();
+          if (!original.exists) return responder(respuesta, { ok: false, error: ERROR_MENSAJE_NO_EXISTE });
+          respondeA = citaDe(idOriginal, original.data() ?? {});
+        }
+
         const persona = personasPorSala.get(sala)?.get(socket.id);
         const mensaje = {
           uid: socket.data.uid as string,
           username: persona?.username ?? "Sin nombre",
           texto,
           creadoEn: new Date().toISOString(),
+          ...(respondeA ? { respondeA } : {}), // Firestore no acepta campos «undefined»
         };
 
         // Se guarda para el historial y luego se envía a todos los de la sala (incluido quien lo escribió).

@@ -21,14 +21,14 @@ Del navegador al servidor. Todos reciben una respuesta (`{ ok: true }` o `{ ok: 
 | Evento | Datos | Qué hace |
 |---|---|---|
 | `unirse` | `{ roomId }` | Entra a la sala si existe y si el anfitrión lo permite (ver «Participar y moderar») |
-| `mensaje` | `{ roomId, texto }` | Guarda y reenvía el mensaje a la sala. Máximo 1000 caracteres y 10 mensajes cada 10 segundos por persona |
+| `mensaje` | `{ roomId, texto, respondeA? }` | Guarda y reenvía el mensaje a la sala. Máximo 1000 caracteres y 10 mensajes cada 10 segundos por persona. `respondeA` es el ID de un mensaje de esa sala: si no existe responde `ok: false` |
 | `salir` | `{ roomId }` | Sale de la sala (la conexión sigue abierta) |
 
 Del servidor al navegador:
 
 | Evento | Datos | Cuándo llega |
 |---|---|---|
-| `mensaje` | `{ id, uid, username, texto, creadoEn }` | Alguien de la sala escribió |
+| `mensaje` | `{ id, uid, username, texto, creadoEn, respondeA? }` | Alguien de la sala escribió. `respondeA` (si responde a otro mensaje) es `{ id, uid, username, texto }` del original, con el texto cortado a 120 caracteres |
 | `presencia` | `{ roomId, personas: [{ uid, username, avatar }] }` | Alguien entró o salió |
 | `sala-actualizada` | `{ roomId, nombre }` | El anfitrión cambió el nombre de la sala |
 | `sala-eliminada` | `{ roomId }` | La sala fue eliminada; se desconecta a sus participantes |
